@@ -13,15 +13,20 @@ import com.example.model.ai.ChatMediaRequestDto
 import com.example.model.ai.ChatRequestDto
 import com.example.model.ai.ChatResponse
 import com.example.network.AiService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -55,40 +60,186 @@ class AiRepostoryImpl @Inject constructor(
 
     override suspend fun sendAiMessage(
         chatRequestDto: ChatRequestDto
-    ): NetworkResult<ChatResponse> {
+    ): NetworkResult<ChatResponse> = withContext(Dispatchers.IO) {
 
-        val conversationId = chatRequestDto.conversationId ?: ""
+        val conversationId = chatRequestDto.conversationId?.takeIf { it.isNotBlank() }
+            ?: java.util.UUID.randomUUID().toString()
+        val requestWithId = chatRequestDto.copy(conversationId = conversationId)
 
-            with(mapper) {
-                val userMsg = chatRequestDto.toUserMessageEntity()
-                aiDao.insertMessageResponse(userMsg)
-            }
-
-            val result = safeApiCall {
-                apiService.chatWithAi(chatRequestDto)
-            }
-
-        if (result is NetworkResult.Success) {
-            result.data?.let { dto ->
-                with(mapper) {
-                    aiDao.insertMessageResponse(dto.toMessageEntity())
-                    aiDao.insertAttachmentsResponse(dto.toAttachmentEntities())
-                }
-                return NetworkResult.Success(dto)
-            }
+        with(mapper) {
+            val userMsg = requestWithId.toUserMessageEntity()
+            aiDao.insertMessageResponse(userMsg)
         }
-        val errorMessage = result.message ?: "Network Fetch Failed"
-        aiDao.insertMessageResponse(
-            AiMessageEntity(
-                messageId = java.util.UUID.randomUUID().toString(),
-                conversationId = conversationId,
-                role = "assistant",
+
+        val aiMessageId = java.util.UUID.randomUUID().toString()
+        var assistantMsg = AiMessageEntity(
+            messageId = aiMessageId,
+            conversationId = conversationId,
+            role = "assistant",
+            message = "",
+            status = "SENDING"
+        )
+        aiDao.insertMessageResponse(assistantMsg)
+
+        try {
+            val response = apiService.chatWithAiStream(requestWithId)
+            val responseBody = response.body()
+
+            if (response.isSuccessful && responseBody != null) {
+                val reader = BufferedReader(InputStreamReader(responseBody.byteStream()))
+                val accumulatedText = StringBuilder()
+                var line: String?
+
+                while (reader.readLine().also { line = it } != null) {
+                    val rawLine = line ?: continue
+                    val currentLine = rawLine.trim()
+                    if (currentLine.isEmpty()) continue
+
+                    // Skip SSE header and metadata lines (e.g. event: chunk, event: done, id: 1)
+                    if (currentLine.startsWith("event:") ||
+                        currentLine.startsWith("id:") ||
+                        currentLine.startsWith("retry:") ||
+                        currentLine.startsWith(":")
+                    ) {
+                        continue
+                    }
+
+                    val content = if (currentLine.startsWith("data:")) {
+                        currentLine.removePrefix("data:").trim()
+                    } else if (rawLine.startsWith("data: ")) {
+                        rawLine.removePrefix("data: ")
+                    } else {
+                        currentLine
+                    }
+
+                    if (content == "[DONE]" || content.equals("done", ignoreCase = true)) break
+
+                    val token = extractTokenFromSseContent(content)
+                    val backendConvId = extractConversationIdFromSseContent(content)
+                    val activeConvId = backendConvId ?: conversationId
+
+                    if (token.isNotEmpty()) {
+                        val currentText = accumulatedText.toString()
+                        when {
+                            token == currentText -> {
+                                // Ignore exact duplicate chunk
+                            }
+                            currentText.isNotEmpty() && token.startsWith(currentText) -> {
+                                // Cumulative payload (backend sends accumulated text up to current chunk)
+                                accumulatedText.clear()
+                                accumulatedText.append(token)
+                            }
+                            currentText.isNotEmpty() && currentText.startsWith(token) -> {
+                                // Ignore prefix chunk if full text was already received
+                            }
+                            else -> {
+                                // Incremental delta chunk
+                                accumulatedText.append(token)
+                            }
+                        }
+
+                        assistantMsg = assistantMsg.copy(
+                            conversationId = activeConvId,
+                            message = accumulatedText.toString(),
+                            status = "SENDING"
+                        )
+                        aiDao.insertMessageResponse(assistantMsg)
+                    }
+                }
+
+                val finalMessageText = accumulatedText.toString()
+                assistantMsg = assistantMsg.copy(
+                    message = finalMessageText,
+                    status = "SENT"
+                )
+                aiDao.insertMessageResponse(assistantMsg)
+
+                val chatResponse = ChatResponse(
+                    conversationId = conversationId,
+                    messageId = aiMessageId,
+                    role = "assistant",
+                    message = finalMessageText,
+                    attachments = emptyList(),
+                    status = "SENT"
+                )
+                return@withContext NetworkResult.Success(chatResponse)
+            } else {
+                val fallbackResult = safeApiCall {
+                    apiService.chatWithAi(requestWithId)
+                }
+                if (fallbackResult is NetworkResult.Success && fallbackResult.data != null) {
+                    val dto = fallbackResult.data!!
+                    with(mapper) {
+                        aiDao.insertMessageResponse(dto.toMessageEntity())
+                        aiDao.insertAttachmentsResponse(dto.toAttachmentEntities())
+                    }
+                    return@withContext NetworkResult.Success(dto)
+                }
+
+                val errorMessage = response.message().ifBlank { fallbackResult.message ?: "Network Fetch Failed" }
+                assistantMsg = assistantMsg.copy(
+                    message = "⚠️ Error: $errorMessage",
+                    status = "ERROR"
+                )
+                aiDao.insertMessageResponse(assistantMsg)
+                return@withContext NetworkResult.Error(errorMessage)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Error during AI streaming", e)
+            val errorMessage = e.message ?: "Network Fetch Failed"
+            assistantMsg = assistantMsg.copy(
                 message = "⚠️ Error: $errorMessage",
                 status = "ERROR"
             )
-        )
-        return NetworkResult.Error(errorMessage)
+            aiDao.insertMessageResponse(assistantMsg)
+            return@withContext NetworkResult.Error(errorMessage)
+        }
+    }
 
+    private fun extractTokenFromSseContent(content: String): String {
+        if (content.isBlank()) return ""
+        return try {
+            val json = JSONObject(content)
+            val dataObj = json.optJSONObject("data")
+            if (dataObj != null) {
+                when {
+                    dataObj.has("message") -> return dataObj.getString("message")
+                    dataObj.has("text") -> return dataObj.getString("text")
+                    dataObj.has("content") -> return dataObj.getString("content")
+                    dataObj.has("delta") -> return dataObj.getString("delta")
+                }
+            } else if (json.has("data") && json.get("data") is String) {
+                return json.getString("data")
+            }
+
+            when {
+                json.has("delta") -> json.getString("delta")
+                json.has("text") -> json.getString("text")
+                json.has("content") -> json.getString("content")
+                json.has("message") -> json.getString("message")
+                else -> content
+            }
+        } catch (_: Exception) {
+            content
+        }
+    }
+
+    private fun extractConversationIdFromSseContent(content: String): String? {
+        if (content.isBlank()) return null
+        return try {
+            val json = JSONObject(content)
+            val dataObj = json.optJSONObject("data")
+            if (dataObj != null && dataObj.has("conversationId")) {
+                dataObj.getString("conversationId")
+            } else if (json.has("conversationId")) {
+                json.getString("conversationId")
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override suspend fun sendAiAttachments(chatRequest: ChatMediaRequestDto): NetworkResult<ChatResponse> {

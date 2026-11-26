@@ -35,6 +35,7 @@ import io.agora.rtc2.RtcEngine
 import io.agora.rtc2.RtcEngineConfig
 import io.agora.rtc2.video.VideoCanvas
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun Call(
@@ -46,6 +47,7 @@ fun Call(
     val callState by viewModel.callState.collectAsStateWithLifecycle()
 
     var engine by remember { mutableStateOf<RtcEngine?>(null) }
+    var engineInitialized by remember { mutableStateOf(false) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
     var isMuted by remember { mutableStateOf(false) }
     var isSpeakerOn by remember { mutableStateOf(true) }
@@ -57,16 +59,106 @@ fun Call(
     var permissionsGranted by remember { mutableStateOf(false) }
     var localVideoView by remember { mutableStateOf<android.view.SurfaceView?>(null) }
 
+    val isTerminated = remember { AtomicBoolean(false) }
+    val currentOnCallEnded by rememberUpdatedState(onCallEnded)
+
+    val terminateCall: () -> Unit = remember(params, viewModel) {
+        {
+            if (isTerminated.compareAndSet(false, true)) {
+                engine?.let { e ->
+                    try {
+                        e.stopPreview()
+                        e.leaveChannel()
+                        RtcEngine.destroy()
+                    } catch (ex: Exception) {
+                        Log.e("Call", "Error cleaning up RtcEngine", ex)
+                    }
+                }
+                engine = null
+                viewModel.notifyCallEnded(params.peerId, params.callId)
+                currentOnCallEnded()
+            }
+        }
+    }
+
+    val requiredPermissions = remember(params.isVideo) {
+        if (params.isVideo) {
+            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        } else {
+            arrayOf(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        permissionsGranted = results.values.all { it }
+        permissionsGranted = requiredPermissions.all { perm -> results[perm] == true }
+    }
+
+    LaunchedEffect(Unit) {
+        permLauncher.launch(requiredPermissions)
+    }
+
+    LaunchedEffect(permissionsGranted) {
+        if (!permissionsGranted || engineInitialized) return@LaunchedEffect
+        engineInitialized = true
+
+        try {
+            val config = RtcEngineConfig().apply {
+                mContext = context
+                mAppId = params.appId
+                mEventHandler = object : IRtcEngineEventHandler() {
+
+                    override fun onUserJoined(uid: Int, elapsed: Int) {
+                        remoteUid = uid
+                        isConnected = true
+                    }
+
+                    override fun onUserOffline(uid: Int, reason: Int) {
+                        remoteUid = null
+                        isConnected = false
+                        terminateCall()
+                    }
+
+                    override fun onJoinChannelSuccess(channel: String, uid: Int, elapsed: Int) {
+                        isConnected = true
+                    }
+
+                    override fun onError(err: Int) {
+                        Log.e("Agora", "Error: $err")
+                    }
+                }
+            }
+
+            val rtcEngine = RtcEngine.create(config).apply {
+                setEnableSpeakerphone(isSpeakerOn)
+
+                if (params.isVideo) {
+                    enableVideo()
+                    enableLocalVideo(isCameraOn)
+                } else {
+                    disableVideo()
+                }
+
+                joinChannel(
+                    params.token,
+                    params.channel,
+                    params.uid,
+                    ChannelMediaOptions().apply {
+                        clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
+                        channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
+                    }
+                )
+            }
+            engine = rtcEngine
+        } catch (e: Exception) {
+            Log.e("Call", "Failed to initialize RtcEngine", e)
+        }
     }
 
     LaunchedEffect(localVideoView, isCameraOn, engine) {
         val e = engine ?: return@LaunchedEffect
         val view = localVideoView ?: return@LaunchedEffect
-
 
         if (params.isVideo && isCameraOn) {
             e.enableLocalVideo(true)
@@ -74,88 +166,38 @@ fun Call(
                 VideoCanvas(view, VideoCanvas.RENDER_MODE_HIDDEN, 0)
             )
             e.startPreview()
-        } else {
+        } else if (params.isVideo) {
             e.stopPreview()
             e.enableLocalVideo(false)
         }
     }
 
-    LaunchedEffect(Unit) {
-        permLauncher.launch(
-            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-        )
-    }
-
-    LaunchedEffect(permissionsGranted) {
-        if (!permissionsGranted) return@LaunchedEffect
-
-        val config = RtcEngineConfig().apply {
-            mContext = context
-            mAppId = params.appId
-            mEventHandler = object : IRtcEngineEventHandler() {
-
-                override fun onUserJoined(uid: Int, elapsed: Int) {
-                    remoteUid = uid
-                    isConnected = true
-                }
-
-                override fun onUserOffline(uid: Int, reason: Int) {
-                    remoteUid = null
-                    isConnected = false
-                    viewModel.notifyCallEnded(params.peerId, params.callId)
-                    onCallEnded()
-                }
-
-                override fun onJoinChannelSuccess(channel: String, uid: Int, elapsed: Int) {
-                    isConnected = true
-                }
-
-                override fun onError(err: Int) {
-                    Log.e("Agora", "Error: $err")
-                }
+    var remoteJoinedTimestamp by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(remoteUid) {
+        val currentRemoteUid = remoteUid
+        if (currentRemoteUid != null) {
+            val startTimestamp = System.currentTimeMillis()
+            remoteJoinedTimestamp = startTimestamp
+            while (true) {
+                val elapsedSeconds = ((System.currentTimeMillis() - startTimestamp) / 1000).toInt()
+                callDuration = elapsedSeconds
+                delay(1000L)
             }
-        }
-
-        engine = RtcEngine.create(config).apply {
-
-            setEnableSpeakerphone(isSpeakerOn)
-
-            if (params.isVideo) {
-                enableLocalVideo(isCameraOn)
-                enableVideo()
-            }
-
-            joinChannel(
-                params.token,
-                params.channel,
-                params.uid,
-                ChannelMediaOptions().apply {
-                    clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
-                    channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(isConnected) {
-        if (!isConnected) return@LaunchedEffect
-        while (true) {
-            delay(1000L)
-            callDuration++
+        } else {
+            remoteJoinedTimestamp = null
+            callDuration = 0
         }
     }
 
     LaunchedEffect(callState) {
         if (callState is CallState.Ended) {
-            onCallEnded()
+            terminateCall()
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            engine?.stopPreview()
-            engine?.leaveChannel()
-            RtcEngine.destroy()
+            terminateCall()
         }
     }
 
@@ -216,7 +258,7 @@ fun Call(
         ) {
             CallStatusBar(
                 peerName = params.peerName,
-                duration = if (isConnected) callDuration.toFormattedDuration() else "",
+                duration = if (remoteUid != null) callDuration.toFormattedDuration() else "",
                 isConnected = isConnected
             )
         }
@@ -233,24 +275,40 @@ fun Call(
                 isCameraOn = isCameraOn,
                 isVideo = params.isVideo,
                 onToggleMute = {
-                    isMuted = !isMuted
-                    engine?.muteLocalAudioStream(isMuted)
+                    val targetMute = !isMuted
+                    engine?.muteLocalAudioStream(targetMute)
+                    isMuted = targetMute
                 },
                 onToggleSpeaker = {
-                    isSpeakerOn = !isSpeakerOn
-                    engine?.setEnableSpeakerphone(isSpeakerOn)
+                    val targetSpeaker = !isSpeakerOn
+                    engine?.setEnableSpeakerphone(targetSpeaker)
+                    isSpeakerOn = targetSpeaker
                 },
                 onToggleCamera = {
-                    isCameraOn = !isCameraOn
+                    if (params.isVideo) {
+                        val targetCamera = !isCameraOn
+                        engine?.let { e ->
+                            if (targetCamera) {
+                                e.enableLocalVideo(true)
+                                e.muteLocalVideoStream(false)
+                                e.startPreview()
+                            } else {
+                                e.stopPreview()
+                                e.muteLocalVideoStream(true)
+                                e.enableLocalVideo(false)
+                            }
+                        }
+                        isCameraOn = targetCamera
+                    }
                 },
                 onSwitchCamera = {
-                    isFrontCamera = !isFrontCamera
-                    engine?.switchCamera()
+                    if (params.isVideo) {
+                        isFrontCamera = !isFrontCamera
+                        engine?.switchCamera()
+                    }
                 },
                 onHangUp = {
-                    engine?.stopPreview()
-                    engine?.leaveChannel()
-                    viewModel.notifyCallEnded(params.peerId, params.callId)
+                    terminateCall()
                 }
             )
         }

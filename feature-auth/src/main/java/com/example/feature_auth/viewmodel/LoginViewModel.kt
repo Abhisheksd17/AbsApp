@@ -55,8 +55,7 @@ class LoginViewModel @Inject constructor(
     }
 
     fun connectSocket(){
-            authRepository.connectWebSocket(BuildConfig.SOCKET_URL)
-
+       authRepository.connectWebSocket(BuildConfig.SOCKET_URL)
     }
 
 

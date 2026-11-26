@@ -93,11 +93,15 @@ class CallerViewModel @Inject constructor(
 
 
     fun notifyCallEnded(peerId: Int, callId: String, reason: String = "ended") {
+        _callState.value = CallState.Ended
         viewModelScope.launch {
-            repository.endCall(
-                EndCallRequest(peer_id = peerId, call_id = callId, reason = reason)
-            ).collect { }
-            _callState.value = CallState.Ended
+            try {
+                repository.endCall(
+                    EndCallRequest(peer_id = peerId, call_id = callId, reason = reason)
+                ).collect { }
+            } catch (e: Exception) {
+                Log.e("CallerViewModel", "Error notifying call end to backend", e)
+            }
         }
     }
 
@@ -105,7 +109,7 @@ class CallerViewModel @Inject constructor(
         notifyCallEnded(event.callerId, event.callId, reason = "rejected")
 
     fun resetState() {
-        _callState.value = CallState.Ended
+        _callState.value = CallState.Idle
     }
 
 

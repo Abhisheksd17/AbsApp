@@ -290,11 +290,12 @@ fun AiConversation() {
                     }
                     is NetworkResult.Success -> {
                         val messageList = state.data ?: emptyList()
+                        val lastMessageTextLength = messageList.lastOrNull()?.message?.length ?: 0
 
-                        LaunchedEffect(messageList.size, isSending) {
-                            val totalCount = messageList.size + (if (isSending) 1 else 0)
+                        LaunchedEffect(messageList.size, lastMessageTextLength, isSending) {
+                            val totalCount = messageList.size + (if (isSending && (messageList.isEmpty() || messageList.last().role.equals("user", ignoreCase = true))) 1 else 0)
                             if (totalCount > 0) {
-                                listState.animateScrollToItem(totalCount - 1)
+                                listState.scrollToItem(totalCount - 1)
                             }
                         }
 
@@ -305,6 +306,9 @@ fun AiConversation() {
                         ) {
                             items(messageList, key = { it.messageId }) { item ->
                                 val isSelf = item.role.equals("user", ignoreCase = true)
+                                if (!isSelf && item.message.isEmpty()) {
+                                    return@items
+                                }
                                 val formattedTime = Utils.formatTime(item.timestamp)
                                 val selfName = stringResource(R.string.you)
                                 val aiName = stringResource(R.string.ai)
@@ -323,7 +327,12 @@ fun AiConversation() {
                                 )
                             }
 
-                            if (isSending) {
+                            val showThinkingIndicator = isSending && (
+                                messageList.isEmpty() ||
+                                messageList.last().role.equals("user", ignoreCase = true) ||
+                                (messageList.last().role.equals("assistant", ignoreCase = true) && messageList.last().message.isEmpty())
+                            )
+                            if (showThinkingIndicator) {
                                 item(key = "ai_thinking_indicator") {
                                     Row(
                                         modifier = Modifier

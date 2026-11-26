@@ -208,15 +208,11 @@ fun OtpVerification(){
         LaunchedEffect(Unit) {
             viewModel.event.collect { event ->
                 when (event) {
-                    is AuthEvent.NavigateToOtp -> {
-
-                    }
-                    is AuthEvent.NavigateToHome -> {
-
-                    }
 
                     is AuthEvent.NavigateToUpdateProfile -> {
                         navigator.navigate(Screen.Update)
+                    }
+                    else ->{
                     }
 
                 }

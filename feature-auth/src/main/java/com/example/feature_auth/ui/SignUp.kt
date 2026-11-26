@@ -124,6 +124,7 @@ fun SignUp(){
                 isPassword = true
             )
 
+
             Spacer(
                 modifier = Modifier.weight(1f)
             )
