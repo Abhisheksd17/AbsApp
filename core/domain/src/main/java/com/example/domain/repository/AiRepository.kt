@@ -12,6 +12,8 @@ interface AiRepository {
 
     fun getAiMessage(conversation: String = ""): Flow<NetworkResult<List<AiMessageUiModel>>>
     fun getAllConversations(): Flow<List<AiConversationSummary>>
+    suspend fun refreshConversations(): NetworkResult<Unit>
+    suspend fun fetchMessagesForConversation(conversationId: String): NetworkResult<Unit>
     suspend fun togglePinConversation(conversationId: String, isPinned: Boolean)
     suspend fun sendAiMessage(chatRequestDto: ChatRequestDto): NetworkResult<ChatResponse>
     suspend fun sendAiAttachments(chatRequest: ChatMediaRequestDto): NetworkResult<ChatResponse>

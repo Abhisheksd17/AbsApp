@@ -14,6 +14,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +30,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -58,8 +61,9 @@ fun MessageInputBar(
     onVoiceRecorded: (File) -> Unit = {},
 ) {
     var selectedMedia by remember { mutableStateOf<PickedMedia?>(null) }
+    var showAttachmentMenu by remember { mutableStateOf(false) }
 
-    val (_, launchGallery, launchCamera) = rememberMediaPicker(
+    val (_, launchGallery, launchCamera, launchPdf) = rememberMediaPicker(
         onMediaPicked   = { media -> selectedMedia = media },
         onPhotoCaptured = { uri -> selectedMedia = PickedMedia(uri = uri, type = "image") },
     )
@@ -113,25 +117,41 @@ fun MessageInputBar(
                             .border(1.dp, SlateGray, RoundedCornerShape(12.dp))
                             .background(SoftLightGray)
                     ) {
-                        AsyncImage(
-                            model = media.uri,
-                            contentDescription = stringResource(common.string.selected_media_preview),
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                        if (media.type == "video") {
+                        if (media.type == "pdf") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.3f)),
+                                    .background(Color(0xFFE53935)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = stringResource(common.string.call),
+                                    imageVector = Icons.Default.PictureAsPdf,
+                                    contentDescription = stringResource(common.string.pdf_document),
                                     tint = Color.White,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
+                            }
+                        } else {
+                            AsyncImage(
+                                model = media.uri,
+                                contentDescription = stringResource(common.string.selected_media_preview),
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                            if (media.type == "video") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.3f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = stringResource(common.string.call),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
                             }
                         }
                         Box(
@@ -153,11 +173,26 @@ fun MessageInputBar(
                         }
                     }
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = if (media.type == "video") stringResource(common.string.video_attached) else stringResource(common.string.photo_attached),
-                        color = SlateGray,
-                        fontSize = 13.sp
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (media.type) {
+                                "video" -> stringResource(common.string.video_attached)
+                                "pdf" -> stringResource(common.string.pdf_attached)
+                                else -> stringResource(common.string.photo_attached)
+                            },
+                            color = SlateGray,
+                            fontSize = 13.sp
+                        )
+                        if (media.type == "pdf" && !media.name.isNullOrEmpty()) {
+                            Text(
+                                text = media.name,
+                                color = Black,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -199,14 +234,48 @@ fun MessageInputBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
 
-            Icon(
-                painter            = painterResource(ui.drawable.attach_ic),
-                contentDescription = stringResource(common.string.attach),
-                modifier           = Modifier
-                    .size(24.dp)
-                    .clickable { launchGallery() },
-                tint = Color.Unspecified
-            )
+            Box {
+                Icon(
+                    painter            = painterResource(ui.drawable.attach_ic),
+                    contentDescription = stringResource(common.string.attach),
+                    modifier           = Modifier
+                        .size(24.dp)
+                        .clickable { showAttachmentMenu = true },
+                    tint = Color.Unspecified
+                )
+
+                DropdownMenu(
+                    expanded = showAttachmentMenu,
+                    onDismissRequest = { showAttachmentMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(common.string.gallery)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showAttachmentMenu = false
+                            launchGallery()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(common.string.document)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.PictureAsPdf,
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            showAttachmentMenu = false
+                            launchPdf()
+                        }
+                    )
+                }
+            }
 
             Spacer(Modifier.width(12.dp))
 

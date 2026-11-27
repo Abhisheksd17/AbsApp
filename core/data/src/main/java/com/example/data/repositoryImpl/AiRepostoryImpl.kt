@@ -17,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -38,9 +37,57 @@ class AiRepostoryImpl @Inject constructor(
     private val mapper: AiMapper
 ): AiRepository, BaseApiResponse() {
 
-
     override fun getAllConversations(): Flow<List<AiConversationSummary>> {
         return aiDao.getAllConversations()
+    }
+
+    override suspend fun refreshConversations(): NetworkResult<Unit> = withContext(Dispatchers.IO) {
+        try {
+            aiDao.markPendingMessagesAsError()
+            val result = safeApiCall { apiService.getAllConversations() }
+            if (result is NetworkResult.Success) {
+                val conversations = result.data?.conversations ?: emptyList()
+                val entities = conversations.map { conv ->
+                    AiMessageEntity(
+                        messageId = "summary_${conv.conversationId}",
+                        conversationId = conv.conversationId,
+                        role = "user",
+                        message = conv.title.ifBlank { "New Conversation" },
+                        status = "SENT",
+                        isPinned = false,
+                        timestamp = conv.updatedAt
+                    )
+                }
+                aiDao.upsertMessages(entities)
+                NetworkResult.Success(Unit)
+            } else {
+                NetworkResult.Error(result.message ?: "Failed to refresh conversations")
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            NetworkResult.Error(e.message ?: "Unknown error")
+        }
+    }
+
+    override suspend fun fetchMessagesForConversation(conversationId: String): NetworkResult<Unit> = withContext(Dispatchers.IO) {
+        if (conversationId.isBlank()) return@withContext NetworkResult.Success(Unit)
+        val result = safeApiCall { apiService.getConversationMessages(conversationId) }
+        if (result is NetworkResult.Success) {
+            val responseData = result.data
+            val convId = responseData?.conversationId?.takeIf { it.isNotBlank() } ?: conversationId
+            val chatResponses = responseData?.messages ?: emptyList()
+            with(mapper) {
+                val entities = chatResponses.map { it.toMessageEntity(fallbackConversationId = convId) }
+                val attachments = chatResponses.flatMap { it.toAttachmentEntities() }
+                aiDao.upsertMessages(entities)
+                if (attachments.isNotEmpty()) {
+                    aiDao.insertAttachmentsResponse(attachments)
+                }
+            }
+            NetworkResult.Success(Unit)
+        } else {
+            NetworkResult.Error(result.message ?: "Failed to fetch conversation messages")
+        }
     }
 
     override suspend fun togglePinConversation(conversationId: String, isPinned: Boolean) {
@@ -62,9 +109,9 @@ class AiRepostoryImpl @Inject constructor(
         chatRequestDto: ChatRequestDto
     ): NetworkResult<ChatResponse> = withContext(Dispatchers.IO) {
 
-        val conversationId = chatRequestDto.conversationId?.takeIf { it.isNotBlank() }
+        var currentConvId = chatRequestDto.conversationId?.takeIf { it.isNotBlank() }
             ?: java.util.UUID.randomUUID().toString()
-        val requestWithId = chatRequestDto.copy(conversationId = conversationId)
+        val requestWithId = chatRequestDto.copy(conversationId = currentConvId)
 
         with(mapper) {
             val userMsg = requestWithId.toUserMessageEntity()
@@ -74,7 +121,7 @@ class AiRepostoryImpl @Inject constructor(
         val aiMessageId = java.util.UUID.randomUUID().toString()
         var assistantMsg = AiMessageEntity(
             messageId = aiMessageId,
-            conversationId = conversationId,
+            conversationId = currentConvId,
             role = "assistant",
             message = "",
             status = "SENDING"
@@ -89,6 +136,7 @@ class AiRepostoryImpl @Inject constructor(
                 val reader = BufferedReader(InputStreamReader(responseBody.byteStream()))
                 val accumulatedText = StringBuilder()
                 var line: String?
+                var lastDbWriteTime = 0L
 
                 while (reader.readLine().also { line = it } != null) {
                     val rawLine = line ?: continue
@@ -116,7 +164,11 @@ class AiRepostoryImpl @Inject constructor(
 
                     val token = extractTokenFromSseContent(content)
                     val backendConvId = extractConversationIdFromSseContent(content)
-                    val activeConvId = backendConvId ?: conversationId
+                    
+                    if (!backendConvId.isNullOrBlank() && backendConvId != currentConvId) {
+                        aiDao.updateConversationId(currentConvId, backendConvId)
+                        currentConvId = backendConvId
+                    }
 
                     if (token.isNotEmpty()) {
                         val currentText = accumulatedText.toString()
@@ -125,37 +177,41 @@ class AiRepostoryImpl @Inject constructor(
                                 // Ignore exact duplicate chunk
                             }
                             currentText.isNotEmpty() && token.startsWith(currentText) -> {
-                                // Cumulative payload (backend sends accumulated text up to current chunk)
                                 accumulatedText.clear()
                                 accumulatedText.append(token)
                             }
                             currentText.isNotEmpty() && currentText.startsWith(token) -> {
-                                // Ignore prefix chunk if full text was already received
+                                // Ignore prefix chunk
                             }
                             else -> {
-                                // Incremental delta chunk
                                 accumulatedText.append(token)
                             }
                         }
 
                         assistantMsg = assistantMsg.copy(
-                            conversationId = activeConvId,
+                            conversationId = currentConvId,
                             message = accumulatedText.toString(),
                             status = "SENDING"
                         )
-                        aiDao.insertMessageResponse(assistantMsg)
+
+                        val currentTime = System.currentTimeMillis()
+                        if (currentTime - lastDbWriteTime > 250) {
+                            lastDbWriteTime = currentTime
+                            aiDao.insertMessageResponse(assistantMsg)
+                        }
                     }
                 }
 
                 val finalMessageText = accumulatedText.toString()
                 assistantMsg = assistantMsg.copy(
+                    conversationId = currentConvId,
                     message = finalMessageText,
                     status = "SENT"
                 )
                 aiDao.insertMessageResponse(assistantMsg)
 
                 val chatResponse = ChatResponse(
-                    conversationId = conversationId,
+                    conversationId = currentConvId,
                     messageId = aiMessageId,
                     role = "assistant",
                     message = finalMessageText,
@@ -170,7 +226,7 @@ class AiRepostoryImpl @Inject constructor(
                 if (fallbackResult is NetworkResult.Success && fallbackResult.data != null) {
                     val dto = fallbackResult.data!!
                     with(mapper) {
-                        aiDao.insertMessageResponse(dto.toMessageEntity())
+                        aiDao.insertMessageResponse(dto.toMessageEntity(fallbackConversationId = currentConvId))
                         aiDao.insertAttachmentsResponse(dto.toAttachmentEntities())
                     }
                     return@withContext NetworkResult.Success(dto)
@@ -178,6 +234,7 @@ class AiRepostoryImpl @Inject constructor(
 
                 val errorMessage = response.message().ifBlank { fallbackResult.message ?: "Network Fetch Failed" }
                 assistantMsg = assistantMsg.copy(
+                    conversationId = currentConvId,
                     message = "⚠️ Error: $errorMessage",
                     status = "ERROR"
                 )
@@ -189,6 +246,7 @@ class AiRepostoryImpl @Inject constructor(
             Log.e(TAG, "Error during AI streaming", e)
             val errorMessage = e.message ?: "Network Fetch Failed"
             assistantMsg = assistantMsg.copy(
+                conversationId = currentConvId,
                 message = "⚠️ Error: $errorMessage",
                 status = "ERROR"
             )
@@ -276,7 +334,7 @@ class AiRepostoryImpl @Inject constructor(
         if (result is NetworkResult.Success) {
             result.data?.let { dto ->
                 with(mapper) {
-                    aiDao.insertMessageResponse(dto.toMessageEntity())
+                    aiDao.insertMessageResponse(dto.toMessageEntity(fallbackConversationId = conversationId))
                     aiDao.insertAttachmentsResponse(dto.toAttachmentEntities())
                 }
                 return NetworkResult.Success(dto)
@@ -313,7 +371,7 @@ class AiRepostoryImpl @Inject constructor(
     override suspend fun deleteAiMessage(conversationId: String): NetworkResult<Unit> {
         val result = safeApiCall { apiService.deleteConversation(conversationId) }
         if (result is NetworkResult.Success) {
-            aiDao.deleteMessage(conversationId)
+            aiDao.deleteConversationMessages(conversationId)
             return NetworkResult.Success(Unit)
         }
         return NetworkResult.Error(result.message ?: "Network Fetch Failed")

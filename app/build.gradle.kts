@@ -123,5 +123,5 @@ dependencies {
 
     implementation(libs.google.firebase.perf)
 
-
+    implementation(libs.androidx.profileinstaller)
 }

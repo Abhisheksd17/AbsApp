@@ -18,6 +18,9 @@ interface AiDao {
     suspend fun insertMessageResponse(message: AiMessageEntity)
 
     @Upsert
+    suspend fun upsertMessages(messages: List<AiMessageEntity>)
+
+    @Upsert
     suspend fun insertAttachmentsResponse(attachments: List<AiAttachmentsEntity>)
 
     @Transaction
@@ -47,6 +50,15 @@ interface AiDao {
     @Query("UPDATE ai_messages SET isPinned = :isPinned WHERE conversationId = :conversationId")
     suspend fun updatePinStatus(conversationId: String, isPinned: Boolean)
 
+    @Query("UPDATE ai_messages SET conversationId = :newId WHERE conversationId = :oldId")
+    suspend fun updateConversationId(oldId: String, newId: String)
+
+    @Query("UPDATE ai_messages SET status = 'ERROR', message = CASE WHEN message = '' THEN '⚠️ Interrupted' ELSE message END WHERE status = 'SENDING'")
+    suspend fun markPendingMessagesAsError()
+
     @Query("DELETE FROM ai_messages WHERE messageId = :messageId")
     suspend fun deleteMessage(messageId: String)
+
+    @Query("DELETE FROM ai_messages WHERE conversationId = :conversationId")
+    suspend fun deleteConversationMessages(conversationId: String)
 }

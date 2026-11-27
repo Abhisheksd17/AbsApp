@@ -117,4 +117,8 @@
     <string name="channel_calls_desc">ಒಳಬರುವ ಧ್ವನಿ ಮತ್ತು ವೀಡಿಯೊ ಕರೆಗಳು</string>
     <string name="channel_missed_calls_desc">ಮಿಸ್ಡ್ ಕಾಲ್‌ಗಳು</string>
     <string name="incoming_calls_channel_name">ಒಳಬರುವ ಕರೆಗಳು</string>
+    <string name="pdf_attached">PDF ಲಗತ್ತಿಸಲಾಗಿದೆ</string>
+    <string name="gallery">ಗ್ಯಾಲರಿ</string>
+    <string name="document">ದಾಖಲೆ</string>
+    <string name="pdf_document">PDF ದಾಖಲೆ</string>
 </resources>

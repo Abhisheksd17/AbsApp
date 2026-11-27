@@ -118,4 +118,8 @@
     <string name="channel_missed_calls_desc">Missed calls</string>
     <string name="incoming_calls_channel_name">Incoming Calls</string>
 
+    <string name="pdf_attached">PDF attached</string>
+    <string name="gallery">Gallery</string>
+    <string name="document">Document</string>
+    <string name="pdf_document">PDF Document</string>
 </resources>

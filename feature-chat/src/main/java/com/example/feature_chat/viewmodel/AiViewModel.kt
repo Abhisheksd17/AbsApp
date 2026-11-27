@@ -1,6 +1,5 @@
 package com.example.feature_chat.viewmodel
 
-import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.domain.data.NetworkResult
@@ -59,6 +58,21 @@ class AiViewModel @Inject constructor(
                 initialValue = NetworkResult.Idle()
             )
 
+    init {
+        refreshConversations()
+    }
+
+    fun refreshConversations() {
+        viewModelScope.launch {
+            when (val result = aiRepository.refreshConversations()) {
+                is NetworkResult.Error -> {
+                    _errorEvent.emit(result.message ?: "Failed to refresh conversations")
+                }
+                else -> Unit
+            }
+        }
+    }
+
     fun startNewChat() {
         _conversationId.value = UUID.randomUUID().toString()
     }
@@ -66,6 +80,9 @@ class AiViewModel @Inject constructor(
     fun selectConversation(id: String) {
         if (id.isNotBlank()) {
             _conversationId.value = id
+            viewModelScope.launch {
+                aiRepository.fetchMessagesForConversation(id)
+            }
         }
     }
 
@@ -78,6 +95,9 @@ class AiViewModel @Inject constructor(
     fun setConversationId(id: String) {
         if (id.isNotBlank()) {
             _conversationId.value = id
+            viewModelScope.launch {
+                aiRepository.fetchMessagesForConversation(id)
+            }
         }
     }
 

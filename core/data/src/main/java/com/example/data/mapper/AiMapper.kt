@@ -48,15 +48,19 @@ class AiMapper @Inject constructor() {
         }
     }
 
-    fun ChatResponse.toMessageEntity(): AiMessageEntity {
+    fun ChatResponse.toMessageEntity(fallbackConversationId: String = ""): AiMessageEntity {
         return AiMessageEntity(
             messageId = messageId,
-            conversationId = conversationId,
+            conversationId = conversationId.takeUnless { it.isNullOrBlank() } ?: fallbackConversationId,
             role = role,
             message = message,
             status = status,
-            timestamp = System.currentTimeMillis()
+            timestamp = createdAt ?: System.currentTimeMillis()
         )
+    }
+
+    fun toMessageEntityList(responses: List<ChatResponse>, fallbackConversationId: String = ""): List<AiMessageEntity> {
+        return responses.map { it.toMessageEntity(fallbackConversationId) }
     }
 
     fun ChatResponse.toAttachmentEntities(): List<AiAttachmentsEntity> {

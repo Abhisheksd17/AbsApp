@@ -18,6 +18,7 @@ data class ChatMessage(
     val imageUrl: String? = null,
     val videoUrl: String? = null,
     val audioUrl: String? = null,
+    val pdfUrl: String? = null,
     val replyTo: ChatMessage? = null,
     val status: MessageStatus,
 )
@@ -26,7 +27,7 @@ fun MessageWithUser.toChatMessage() = ChatMessage(
     id         = serverId,
     senderId   = senderId,
     senderName = senderName ?: "Unknown",
-    text       = if (type == "image" || type == "video" || type == "audio") "" else body ?: "",
+    text       = if (type == "image" || type == "video" || type == "audio" || type == "pdf" || type == "document") "" else body ?: "",
     timestamp  = formatTimestamp(createdAt),
     dateStamp  = formatDateStamp(createdAt),
     isVoice    = type == "audio" || type == "voice",
@@ -34,6 +35,7 @@ fun MessageWithUser.toChatMessage() = ChatMessage(
     imageUrl   = if (type == "image") body else null,
     videoUrl   = if (type == "video") body else null,
     audioUrl   = if (type == "audio" || type == "voice") body else null,
+    pdfUrl     = if (type == "pdf" || type == "document") body else null,
 
     replyTo    = null,
     status     = status,
