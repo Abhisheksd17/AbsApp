@@ -1,8 +1,7 @@
 package com.example.feature_auth.ui
 
-import android.Manifest
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.app.Activity
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Alignment.Companion.CenterHorizontally
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -36,6 +36,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.common.navigati.navigation.LocalNavigator
 import com.example.common.navigation.Screen
 import com.example.feature_auth.viewmodel.ContactViewModel
+import com.example.ui.screen.Button
 import com.example.ui.screen.Button.SocialIconButton
 import com.example.ui.screen.Button.SubmitButton
 import com.example.common.R as Common
@@ -56,6 +57,11 @@ fun OnBoarding(){
     val clicked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val navigator = LocalNavigator.current
+    val context = LocalContext.current
+
+    BackHandler {
+        (context as? Activity)?.finish()
+    }
 
 
     Box(
@@ -64,6 +70,7 @@ fun OnBoarding(){
                 brush = onBoardingGradient
             )
     )
+
     {
 
         Column(
@@ -73,7 +80,7 @@ fun OnBoarding(){
         {
             Image(
                 painter = painterResource(Ui.drawable.onboarding_ic),
-                contentDescription = "OnBoarding",
+                contentDescription = stringResource(Common.string.onboarding),
                 modifier = Modifier.height(100.dp).width(100.dp)
             )
 
@@ -135,7 +142,7 @@ fun OnBoarding(){
                 )
 
                 Text(
-                    text = "OR",
+                    text = stringResource(Common.string.or),
                     color = PaleMintGray,
                     fontSize = 14.sp,
                     fontFamily = carosThin,
@@ -194,4 +201,6 @@ fun OnBoarding(){
 
         }
     }
+
+
 }

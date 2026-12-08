@@ -10,7 +10,7 @@ import com.example.model.call.EndCallRequest
 import com.example.model.call.IncomingCallEvent
 import com.example.model.call.InitiateCallRequest
 import com.example.model.websocket.WsEvent
-import com.example.network.ApiService
+import com.example.network.ChatService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -25,7 +26,7 @@ import javax.inject.Singleton
 
 @Singleton
 class CallRepositoryImpl @Inject constructor(
-    private val api:       ApiService,
+    private val api:       ChatService,
     private val wsManager: WebSocketManager,
 ) : CallRepository, BaseApiResponse() {
 
@@ -107,4 +108,9 @@ class CallRepositoryImpl @Inject constructor(
     override fun observeCallAccepted(): Flow<Unit> = _callAccepted.asSharedFlow()
 
     override fun observeCallEnded(): Flow<Unit> = _callEnded.asSharedFlow()
+
+
+
+
+
 }

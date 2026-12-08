@@ -1,28 +1,34 @@
 package com.example.common.datastore
 
-import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import javax.inject.Inject
+import javax.inject.Singleton
 
-import kotlinx.coroutines.runBlocking
-
+@Singleton
 class TokenInterceptor @Inject constructor(
     private val dataStore: DataStore,
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): okhttp3.Response {
+        val request = chain.request()
+        val path = request.url.encodedPath
 
-        val token: String? = runBlocking {
-            dataStore.getAccessToken()
+        // Skip adding Authorization header for auth/otp/refresh endpoints
+        if (path.contains("/users/refresh-token") ||
+            path.contains("/users/send-otp") ||
+            path.contains("/users/verify-otp")
+        ) {
+            return chain.proceed(request)
         }
 
-        val request = chain.request().newBuilder().apply {
-            if (token != null && token.isNotEmpty()) {
+        val token: String? = dataStore.getAccessTokenSync()
+
+        val newRequest = request.newBuilder().apply {
+            if (!token.isNullOrEmpty()) {
                 addHeader("Authorization", "Bearer $token")
             }
         }.build()
 
-        return chain.proceed(request)
+        return chain.proceed(newRequest)
     }
 }
