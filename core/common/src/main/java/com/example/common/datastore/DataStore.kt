@@ -11,9 +11,16 @@ import com.example.model.login.AuthResponse
 import com.example.model.login.UserResponse
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
+import javax.inject.Singleton
 
 private val Context.dataStore by preferencesDataStore(name = "user_prefs")
 private val TOKEN_KEY = stringPreferencesKey("auth_token")
@@ -27,20 +34,33 @@ private val DISPLAY_NAME = stringPreferencesKey("display_name")
 private val STATUS_TEXT = stringPreferencesKey("status_text")
 private val PROFILE_URL = stringPreferencesKey("profile_url")
 
+@Singleton
 class DataStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
 
+    private val cacheMutex = Mutex()
+
+    @Volatile
+    private var cachedAccessToken: String? = null
+
+    @Volatile
+    private var isTokenCacheInitialized: Boolean = false
+
+    private val _sessionExpired = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val sessionExpired: SharedFlow<Unit> = _sessionExpired.asSharedFlow()
+
     suspend fun saveUserToken(
         authResponse: AuthResponse
     ) {
-
-        context.dataStore.edit { pref ->
-
-            pref[ACCESS_TOKEN] = authResponse.access_token
-            pref[REFRESH_TOKEN] = authResponse.refresh_token
-            pref[USER_ID] = authResponse.user_id
-
+        cacheMutex.withLock {
+            context.dataStore.edit { pref ->
+                pref[ACCESS_TOKEN] = authResponse.access_token
+                pref[REFRESH_TOKEN] = authResponse.refresh_token
+                pref[USER_ID] = authResponse.user_id
+            }
+            cachedAccessToken = authResponse.access_token
+            isTokenCacheInitialized = true
         }
     }
 
@@ -101,7 +121,23 @@ class DataStore @Inject constructor(
     }
 
     suspend fun getAccessToken(): String? {
-        return context.dataStore.data.firstOrNull()?.get(ACCESS_TOKEN)
+        if (isTokenCacheInitialized) return cachedAccessToken
+        return cacheMutex.withLock {
+            if (isTokenCacheInitialized) return@withLock cachedAccessToken
+            context.dataStore.data.firstOrNull()?.get(ACCESS_TOKEN).also { token ->
+                cachedAccessToken = token
+                isTokenCacheInitialized = true
+            }
+        }
+    }
+
+    /**
+     * Returns the cached access token without blocking when already initialized,
+     * falling back to a one-time DataStore read on cold start.
+     */
+    fun getAccessTokenSync(): String? {
+        if (isTokenCacheInitialized) return cachedAccessToken
+        return runBlocking { getAccessToken() }
     }
 
     suspend fun getRefreshToken(): String? {
@@ -125,10 +161,22 @@ class DataStore @Inject constructor(
     }
 
     suspend fun clearToken() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(ACCESS_TOKEN)
-            prefs.remove(REFRESH_TOKEN)
-            prefs.remove(TOKEN_KEY)
+        var hadSession = false
+        cacheMutex.withLock {
+            val prefsBefore = context.dataStore.data.firstOrNull()
+            hadSession = cachedAccessToken != null ||
+                prefsBefore?.get(ACCESS_TOKEN) != null ||
+                prefsBefore?.get(REFRESH_TOKEN) != null
+            context.dataStore.edit { prefs ->
+                prefs.remove(ACCESS_TOKEN)
+                prefs.remove(REFRESH_TOKEN)
+                prefs.remove(TOKEN_KEY)
+            }
+            cachedAccessToken = null
+            isTokenCacheInitialized = true
+        }
+        if (hadSession) {
+            _sessionExpired.tryEmit(Unit)
         }
     }
 }

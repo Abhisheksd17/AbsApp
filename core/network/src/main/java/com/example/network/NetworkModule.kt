@@ -11,13 +11,21 @@ import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 import java.util.concurrent.TimeUnit
+import javax.inject.Qualifier
 import javax.inject.Singleton
 
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class RefreshOkHttpClient
 
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
+    private fun createLoggingInterceptor(): HttpLoggingInterceptor =
+        HttpLoggingInterceptor().apply {
+            level = HttpLoggingInterceptor.Level.BODY
+        }
 
     @Provides
     @Singleton
@@ -27,21 +35,42 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    @RefreshOkHttpClient
+    fun provideRefreshOkHttpClient(): OkHttpClient {
+        return OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .addInterceptor(createLoggingInterceptor())
+            .build()
+    }
+
+    @Provides
+    @Singleton
+    fun provideRefreshAuthService(
+        @RefreshOkHttpClient client: OkHttpClient
+    ): RefreshAuthService {
+        return Retrofit.Builder()
+            .baseUrl(BuildConfig.BASE_URL)
+            .addConverterFactory(GsonConverterFactory.create())
+            .client(client)
+            .build()
+            .create(RefreshAuthService::class.java)
+    }
+
+    @Provides
+    @Singleton
     fun provideOkHttpClient(
         tokenInterceptor: TokenInterceptor,
         tokenAuthenticator: TokenAuthenticator
     ): OkHttpClient {
-
-        val logging = HttpLoggingInterceptor()
-        logging.level = HttpLoggingInterceptor.Level.BODY
-
         return OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
             .addInterceptor(tokenInterceptor)
             .authenticator(tokenAuthenticator)
-            .addInterceptor(logging)
+            .addInterceptor(createLoggingInterceptor())
             .build()
     }
 

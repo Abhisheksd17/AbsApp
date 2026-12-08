@@ -1,9 +1,10 @@
 package com.example.common.datastore
 
-import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import javax.inject.Inject
+import javax.inject.Singleton
 
+@Singleton
 class TokenInterceptor @Inject constructor(
     private val dataStore: DataStore,
 ) : Interceptor {
@@ -20,9 +21,7 @@ class TokenInterceptor @Inject constructor(
             return chain.proceed(request)
         }
 
-        val token: String? = runBlocking {
-            dataStore.getAccessToken()
-        }
+        val token: String? = dataStore.getAccessTokenSync()
 
         val newRequest = request.newBuilder().apply {
             if (!token.isNullOrEmpty()) {
